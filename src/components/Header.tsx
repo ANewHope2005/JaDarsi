@@ -4,10 +4,12 @@ import {
   ChevronDown,
   Eye,
   FileDown,
+  FileText,
   FileUp,
   FolderOpen,
   Leaf,
   Library,
+  Loader2,
   Menu,
   Monitor,
   Moon,
@@ -59,6 +61,9 @@ interface HeaderProps {
   liveReadingSnapshot?: LiveReadingSnapshot | null;
   activeLessonCheckpoint?: ReadingCheckpoint | null;
   onSaveStudySession?: (elapsedSeconds: number) => void;
+  onExportPdf?: () => void;
+  onExportDocx?: () => void;
+  exportingKind?: 'pdf' | 'docx' | null;
 }
 
 const MODE_ITEMS: { id: WorkspaceMode; label: string; icon: React.ComponentType<{ className?: string }> }[] = [
@@ -96,14 +101,20 @@ export const Header: React.FC<HeaderProps> = ({
   liveReadingSnapshot,
   activeLessonCheckpoint,
   onSaveStudySession,
+  onExportPdf,
+  onExportDocx,
+  exportingKind = null,
 }) => {
   const [dropdownOpen, setDropdownOpen] = useState(false);
   const [expandedCourseKey, setExpandedCourseKey] = useState<string | null>(null);
   const [themeMenuOpen, setThemeMenuOpen] = useState(false);
+  const [exportMenuOpen, setExportMenuOpen] = useState(false);
   const desktopDropdownRef = useRef<HTMLDivElement>(null);
   const mobileDropdownRef = useRef<HTMLDivElement>(null);
   const desktopThemeRef = useRef<HTMLDivElement>(null);
   const mobileThemeRef = useRef<HTMLDivElement>(null);
+  const desktopExportRef = useRef<HTMLDivElement>(null);
+  const mobileExportRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     const handleClickOutside = (e: MouseEvent) => {
@@ -119,11 +130,18 @@ export const Header: React.FC<HeaderProps> = ({
       if (!insideDesktopTheme && !insideMobileTheme) {
         setThemeMenuOpen(false);
       }
+
+      const insideDesktopExport = desktopExportRef.current?.contains(target) ?? false;
+      const insideMobileExport = mobileExportRef.current?.contains(target) ?? false;
+      if (!insideDesktopExport && !insideMobileExport) {
+        setExportMenuOpen(false);
+      }
     };
     const handleEsc = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         setDropdownOpen(false);
         setThemeMenuOpen(false);
+        setExportMenuOpen(false);
       }
     };
     document.addEventListener('mousedown', handleClickOutside);
@@ -138,6 +156,7 @@ export const Header: React.FC<HeaderProps> = ({
     if (headerCollapsed) {
       setDropdownOpen(false);
       setThemeMenuOpen(false);
+      setExportMenuOpen(false);
     }
   }, [headerCollapsed]);
 
@@ -156,9 +175,59 @@ export const Header: React.FC<HeaderProps> = ({
     }
   }, [dropdownOpen, activeLesson, courses]);
 
-  const handlePrint = () => {
-    window.print();
-  };
+  const renderExportPopover = () => (
+    <div
+      role="menu"
+      aria-label="خروجی جزوه"
+      className="elevation-tier-3 absolute left-0 z-50 mt-2 w-56 rounded-xl bg-white p-1.5 dark:bg-[#1C252E]"
+    >
+      <div className="border-b border-[#E2E8F0] px-2.5 pb-1.5 pt-1 text-[11px] font-semibold text-[#64748B] dark:border-[#27323E] dark:text-[#94A3B8]">
+        خروجی جزوه این جلسه
+      </div>
+      <div className="mt-1 space-y-0.5">
+        {onExportPdf && (
+          <button
+            type="button"
+            role="menuitem"
+            disabled={exportingKind !== null}
+            onClick={() => {
+              setExportMenuOpen(false);
+              onExportPdf();
+            }}
+            className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-right text-xs text-[#1E293B] transition-colors hover:bg-[#F0FDFA] hover:text-[#0F766E] disabled:opacity-50 dark:text-[#E2E8F0] dark:hover:bg-[#0F2928] dark:hover:text-[#2DD4BF]"
+          >
+            <FileDown className="h-4 w-4 shrink-0 text-[#0D9488] dark:text-[#2DD4BF]" />
+            <div className="flex flex-col">
+              <span className="font-semibold">چاپ / ذخیره PDF</span>
+              <span className="text-[10px] text-[#64748B] dark:text-[#94A3B8]">
+                نسخه چاپی تمیز A4 با فرمول‌ها
+              </span>
+            </div>
+          </button>
+        )}
+        {onExportDocx && (
+          <button
+            type="button"
+            role="menuitem"
+            disabled={exportingKind !== null}
+            onClick={() => {
+              setExportMenuOpen(false);
+              onExportDocx();
+            }}
+            className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-right text-xs text-[#1E293B] transition-colors hover:bg-[#F0FDFA] hover:text-[#0F766E] disabled:opacity-50 dark:text-[#E2E8F0] dark:hover:bg-[#0F2928] dark:hover:text-[#2DD4BF]"
+          >
+            <FileText className="h-4 w-4 shrink-0 text-[#0D9488] dark:text-[#2DD4BF]" />
+            <div className="flex flex-col">
+              <span className="font-semibold">دانلود فایل Word (.docx)</span>
+              <span className="text-[10px] text-[#64748B] dark:text-[#94A3B8]">
+                سند قابل ویرایش فارسی راست‌به‌چپ
+              </span>
+            </div>
+          </button>
+        )}
+      </div>
+    </div>
+  );
 
   const themeTooltip =
     themePreference === 'system'
@@ -620,16 +689,26 @@ export const Header: React.FC<HeaderProps> = ({
               </button>
             </HoverTooltip>
 
-            {workspaceMode !== 'resources' && activeLesson && (
-              <button
-                type="button"
-                onClick={handlePrint}
-                title="چاپ یا ذخیره PDF"
-                aria-label="چاپ یا ذخیره PDF"
-                className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-[#E2E8F0] bg-white text-[#475569] transition-colors hover:border-[#CBD5E1] hover:text-[#0F172A] dark:border-[#27323E] dark:bg-[#1C252E] dark:text-[#CBD5E1]"
-              >
-                <FileDown className="h-4 w-4" />
-              </button>
+            {workspaceMode !== 'resources' && activeLesson && (onExportPdf || onExportDocx) && (
+              <div className="relative shrink-0" ref={mobileExportRef}>
+                <button
+                  type="button"
+                  disabled={exportingKind !== null}
+                  onClick={() => setExportMenuOpen((v) => !v)}
+                  aria-expanded={exportMenuOpen}
+                  aria-haspopup="menu"
+                  title="خروجی PDF یا Word جزوه"
+                  aria-label="خروجی PDF یا Word جزوه"
+                  className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-[#E2E8F0] bg-white text-[#475569] transition-colors hover:border-[#CBD5E1] hover:text-[#0F172A] disabled:opacity-50 dark:border-[#27323E] dark:bg-[#1C252E] dark:text-[#CBD5E1]"
+                >
+                  {exportingKind ? (
+                    <Loader2 className="h-4 w-4 animate-spin text-[#0D9488] dark:text-[#2DD4BF]" />
+                  ) : (
+                    <FileDown className="h-4 w-4" />
+                  )}
+                </button>
+                {exportMenuOpen && renderExportPopover()}
+              </div>
             )}
 
             <div className="relative shrink-0" ref={mobileThemeRef}>
@@ -921,16 +1000,27 @@ export const Header: React.FC<HeaderProps> = ({
             {themeMenuOpen && renderThemePopover()}
           </div>
 
-          {workspaceMode !== 'resources' && activeLesson && (
-            <button
-              type="button"
-              onClick={handlePrint}
-              title="چاپ یا ذخیره PDF جزوه و آزمون"
-              aria-label="چاپ یا ذخیره PDF"
-              className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-[#E2E8F0] bg-white text-[#475569] transition-colors hover:border-[#CBD5E1] hover:text-[#0F172A] dark:border-[#27323E] dark:bg-[#1C252E] dark:text-[#CBD5E1] dark:hover:text-[#F8FAFC]"
-            >
-              <FileDown className="h-4 w-4" />
-            </button>
+          {workspaceMode !== 'resources' && activeLesson && (onExportPdf || onExportDocx) && (
+            <div className="relative shrink-0" ref={desktopExportRef}>
+              <HoverTooltip label="خروجی جزوه (PDF / Word)" placement="bottom" align="center">
+                <button
+                  type="button"
+                  disabled={exportingKind !== null}
+                  onClick={() => setExportMenuOpen((v) => !v)}
+                  aria-expanded={exportMenuOpen}
+                  aria-haspopup="menu"
+                  aria-label="خروجی PDF یا Word جزوه"
+                  className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-[#E2E8F0] bg-white text-[#475569] transition-colors hover:border-[#CBD5E1] hover:text-[#0F172A] disabled:opacity-50 dark:border-[#27323E] dark:bg-[#1C252E] dark:text-[#CBD5E1] dark:hover:text-[#F8FAFC]"
+                >
+                  {exportingKind ? (
+                    <Loader2 className="h-4 w-4 animate-spin text-[#0D9488] dark:text-[#2DD4BF]" />
+                  ) : (
+                    <FileDown className="h-4 w-4" />
+                  )}
+                </button>
+              </HoverTooltip>
+              {exportMenuOpen && renderExportPopover()}
+            </div>
           )}
 
           <HoverTooltip label="مدیریت منابع" placement="bottom" align="center">

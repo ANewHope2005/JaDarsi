@@ -93,7 +93,7 @@ export function parseMarkdownLesson(rawText: string, chapterNumber = 1): ParsedM
   let summary: string | undefined;
   if (introClean) {
     const introParagraphs = introClean.split(/\n{2,}/).map((p) => p.trim()).filter(Boolean);
-    if (rawSections.length > 0 && introParagraphs.length === 1 && introParagraphs[0].length < 420 && !introParagraphs[0].includes('```') && !introParagraphs[0].includes('|')) {
+    if (rawSections.length > 0 && introParagraphs.length === 1 && introParagraphs[0].length < 420 && !introParagraphs[0].includes('```') && !introParagraphs[0].includes('|') && !introParagraphs[0].includes('![')) {
       summary = introParagraphs[0].replace(/^>\s?/, '');
     } else if (rawSections.length > 0) {
       sections.push({

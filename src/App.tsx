@@ -4,7 +4,7 @@
  */
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { BookOpen, CheckSquare, FileUp, FolderCog, Network } from 'lucide-react';
+import { AlertCircle, BookOpen, CheckCircle2, CheckSquare, FileUp, FolderCog, Network, X } from 'lucide-react';
 import {
   Course,
   Flashcard,
@@ -42,11 +42,22 @@ import { SearchModal, SearchNavigationTarget } from './components/SearchModal';
 import { NotesDrawer } from './components/NotesDrawer';
 import { ImportModal, LessonImportPayload } from './components/ImportModal';
 import {
+  exportLectureToDocx,
+  exportLectureToPdf,
+  ExportResult,
+} from './utils/lectureExport';
+import {
   makeUniqueId,
   normalizeHierarchy,
   reorderCoursesHierarchy,
   reorderSessionsHierarchy,
 } from './utils/hierarchy';
+import {
+  deleteAllSessionImages,
+  deleteMultipleSessionImages,
+  moveSessionImages,
+  saveSessionImages,
+} from './utils/imageStore';
 
 const STORAGE_KEYS = {
   themeMode: 'archival_scholar_theme_mode',
@@ -250,6 +261,11 @@ export default function App() {
   const [focusMindmapNodeId, setFocusMindmapNodeId] = useState<string | null>(null);
   const [focusFlashcardId, setFocusFlashcardId] = useState<string | null>(null);
   const [focusQuizQuestionId, setFocusQuizQuestionId] = useState<string | null>(null);
+  const [exportingKind, setExportingKind] = useState<'pdf' | 'docx' | null>(null);
+  const [exportNotice, setExportNotice] = useState<{
+    type: 'success' | 'warning' | 'error';
+    text: string;
+  } | null>(null);
 
   const activeLesson = useMemo<Lesson | null>(
     () => lessons.find((l) => l.id === activeLessonId) ?? lessons[0] ?? null,
@@ -597,6 +613,9 @@ export default function App() {
           };
         })
       );
+      if (payload.images && payload.images.length > 0) {
+        void saveSessionImages(activeLesson.id, payload.images);
+      }
       return;
     }
 
@@ -656,6 +675,10 @@ export default function App() {
     setLessons(normalized.lessons);
     setActiveLessonId(newLesson.id);
 
+    if (payload.images && payload.images.length > 0) {
+      void saveSessionImages(newLesson.id, payload.images);
+    }
+
     // Jump directly to the most relevant tab that received content
     if (payload.markdown) setWorkspaceMode('notes');
     else if (payload.mindmap) setWorkspaceMode('mindmap');
@@ -678,6 +701,7 @@ export default function App() {
         setActiveLessonId(normalized.lessons[0]?.id ?? null);
       }
       removeScrollPositions([lessonId]);
+      void deleteAllSessionImages(lessonId);
       setCustomCardsByLesson((prev) => {
         const next = { ...prev };
         delete next[lessonId];
@@ -750,7 +774,9 @@ export default function App() {
         setActiveLessonId(normalized.lessons[0]?.id ?? null);
       }
       if (removedLessonIds.size > 0) {
-        removeScrollPositions(Array.from(removedLessonIds));
+        const removedIdsList = Array.from(removedLessonIds);
+        removeScrollPositions(removedIdsList);
+        void deleteMultipleSessionImages(removedIdsList);
         setCustomCardsByLesson((prev) => {
           const next = { ...prev };
           removedLessonIds.forEach((id) => delete next[id]);
@@ -1120,6 +1146,7 @@ export default function App() {
       });
 
       if (kind === 'lecture') {
+        void moveSessionImages(fromLessonId, toLessonId);
         setHighlights((prev) =>
           prev.map((h) => (h.lessonId === fromLessonId ? { ...h, lessonId: toLessonId } : h))
         );
@@ -1518,6 +1545,76 @@ export default function App() {
     );
   }, []);
 
+  useEffect(() => {
+    if (!exportNotice) return;
+    const timer = window.setTimeout(() => setExportNotice(null), 6500);
+    return () => window.clearTimeout(timer);
+  }, [exportNotice]);
+
+  const summarizeExportNotice = useCallback(
+    (kind: 'pdf' | 'docx', res: ExportResult): { type: 'success' | 'warning'; text: string } => {
+      const issues: string[] = [...res.warnings];
+      if (res.missingImages.length > 0) {
+        issues.push(
+          `تصاویر بارگذاری‌نشده در جلسه (${res.missingImages.slice(0, 3).join('، ')}${
+            res.missingImages.length > 3 ? ' و ...' : ''
+          }) به‌صورت جایگزین متنی درج شدند.`
+        );
+      }
+      if (issues.length > 0) {
+        return {
+          type: 'warning',
+          text:
+            kind === 'docx'
+              ? `فایل Word ذخیره شد؛ اما: ${issues.join(' ')}`
+              : `پنجره چاپ / PDF آماده شد؛ اما: ${issues.join(' ')}`,
+        };
+      }
+      return {
+        type: 'success',
+        text:
+          kind === 'docx'
+            ? `فایل Word (${res.fileName ?? 'جزوه'}) با موفقیت دانلود شد.`
+            : 'سند چاپ / ذخیره PDF جزوه آماده شد.',
+      };
+    },
+    []
+  );
+
+  const handleExportPdf = useCallback(async () => {
+    if (exportingKind) return;
+    setExportingKind('pdf');
+    setExportNotice(null);
+    try {
+      const res = await exportLectureToPdf(activeLesson);
+      setExportNotice(summarizeExportNotice('pdf', res));
+    } catch (err) {
+      setExportNotice({
+        type: 'error',
+        text: err instanceof Error ? err.message : 'خطا در آماده‌سازی خروجی PDF.',
+      });
+    } finally {
+      setExportingKind(null);
+    }
+  }, [activeLesson, exportingKind, summarizeExportNotice]);
+
+  const handleExportDocx = useCallback(async () => {
+    if (exportingKind) return;
+    setExportingKind('docx');
+    setExportNotice(null);
+    try {
+      const res = await exportLectureToDocx(activeLesson);
+      setExportNotice(summarizeExportNotice('docx', res));
+    } catch (err) {
+      setExportNotice({
+        type: 'error',
+        text: err instanceof Error ? err.message : 'خطا در ساخت فایل Word (.docx).',
+      });
+    } finally {
+      setExportingKind(null);
+    }
+  }, [activeLesson, exportingKind, summarizeExportNotice]);
+
   return (
     <div className="min-h-screen bg-[#F4F5F7] text-[#1E293B] transition-colors dark:bg-[#0F1419] dark:text-[#E2E8F0]">
       <Header
@@ -1558,6 +1655,9 @@ export default function App() {
         liveReadingSnapshot={liveReadingSnapshot}
         activeLessonCheckpoint={activeLesson ? studyCheckpointsByLesson[activeLesson.id] ?? null : null}
         onSaveStudySession={handleSaveStudySession}
+        onExportPdf={handleExportPdf}
+        onExportDocx={handleExportDocx}
+        exportingKind={exportingKind}
       />
 
       {workspaceMode !== 'resources' && !activeLesson && (
@@ -1708,6 +1808,9 @@ export default function App() {
           onAddPassageComment={handleAddPassageComment}
           onUpdatePassageComment={handleUpdatePassageComment}
           onDeletePassageComment={handleDeletePassageComment}
+          onExportPdf={handleExportPdf}
+          onExportDocx={handleExportDocx}
+          exportingKind={exportingKind}
         />
       )}
 
@@ -1810,6 +1913,9 @@ export default function App() {
           setWorkspaceMode('notes');
           setFocusSectionId(sectionId);
         }}
+        onExportPdf={handleExportPdf}
+        onExportDocx={handleExportDocx}
+        exportingKind={exportingKind}
       />
 
       <ImportModal
@@ -1821,6 +1927,39 @@ export default function App() {
         onApplyImport={handleApplyImport}
         onDeleteCustomLesson={handleDeleteLesson}
       />
+
+      {exportNotice && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="fixed bottom-4 left-4 z-50 max-w-md no-print"
+        >
+          <div
+            className={`elevation-tier-3 flex items-start gap-2.5 rounded-xl border px-3.5 py-3 text-xs leading-6 ${
+              exportNotice.type === 'error'
+                ? 'border-[#FCA5A5] bg-[#FEF2F2] text-[#991B1B] dark:border-[#991B1B] dark:bg-[#450A0A] dark:text-[#FECACA]'
+                : exportNotice.type === 'warning'
+                ? 'border-[#FCD34D] bg-[#FFFBEB] text-[#92400E] dark:border-[#B45309] dark:bg-[#451A03] dark:text-[#FDE68A]'
+                : 'border-[#99F6E4] bg-[#F0FDFA] text-[#0F766E] dark:border-[#134E4A] dark:bg-[#0F2928] dark:text-[#5EEAD4]'
+            }`}
+          >
+            {exportNotice.type === 'success' ? (
+              <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0" />
+            ) : (
+              <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+            )}
+            <span className="flex-1 font-medium">{exportNotice.text}</span>
+            <button
+              type="button"
+              onClick={() => setExportNotice(null)}
+              aria-label="بستن اعلان"
+              className="rounded p-0.5 opacity-70 transition-opacity hover:opacity-100"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

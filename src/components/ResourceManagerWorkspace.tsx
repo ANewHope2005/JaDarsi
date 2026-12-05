@@ -12,6 +12,9 @@ import {
   FolderCog,
   FolderOpen,
   GripVertical,
+  Image as ImageIcon,
+  ImageOff,
+  Maximize2,
   Network,
   Pencil,
   Plus,
@@ -39,6 +42,11 @@ import {
   parseMindmapJson,
   parseQuizJson,
 } from '../utils/importers';
+import { SessionImageView, useSessionImages } from '../utils/imageStore';
+import {
+  extractReferencedImagesFromSections,
+  formatBytesCompact,
+} from '../utils/imageRefs';
 
 export interface CreateCourseInput {
   name: string;
@@ -201,6 +209,18 @@ export const ResourceManagerWorkspace: React.FC<ResourceManagerWorkspaceProps> =
   const [editingSectionId, setEditingSectionId] = useState<string | null>(null);
   const [sectionTitleDraft, setSectionTitleDraft] = useState('');
 
+  // Session image management state (IndexedDB)
+  const [draggingImages, setDraggingImages] = useState(false);
+  const [uploadingImages, setUploadingImages] = useState(false);
+  const [confirmClearImages, setConfirmClearImages] = useState(false);
+  const [deletingImageKey, setDeletingImageKey] = useState<string | null>(null);
+  const [pendingTargetImageName, setPendingTargetImageName] = useState<string | null>(null);
+  const [imagePreviewModal, setImagePreviewModal] = useState<SessionImageView | null>(null);
+  const [imageFeedback, setImageFeedback] = useState<{
+    type: 'success' | 'error';
+    text: string;
+  } | null>(null);
+
   // Feedback banner
   const [feedback, setFeedback] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
 
@@ -208,6 +228,8 @@ export const ResourceManagerWorkspace: React.FC<ResourceManagerWorkspaceProps> =
   const mindmapInputRef = useRef<HTMLInputElement>(null);
   const flashcardsInputRef = useRef<HTMLInputElement>(null);
   const quizInputRef = useRef<HTMLInputElement>(null);
+  const sessionImageInputRef = useRef<HTMLInputElement>(null);
+  const targetedImageInputRef = useRef<HTMLInputElement>(null);
 
   // Keep selectedId valid when lessons list changes (unless user explicitly focused an empty Course)
   useEffect(() => {
@@ -238,6 +260,11 @@ export const ResourceManagerWorkspace: React.FC<ResourceManagerWorkspaceProps> =
     setConfirmDeleteKind(null);
     setSectionsExpanded(false);
     setEditingSectionId(null);
+    setConfirmClearImages(false);
+    setDeletingImageKey(null);
+    setPendingTargetImageName(null);
+    setImagePreviewModal(null);
+    setImageFeedback(null);
   }, [selectedId]);
 
   const showNotice = (type: 'success' | 'error', text: string) => {
@@ -251,6 +278,35 @@ export const ResourceManagerWorkspace: React.FC<ResourceManagerWorkspaceProps> =
     if (selectedCourseId) return null;
     return lessons[0] ?? null;
   }, [lessons, selectedId, selectedCourseId]);
+
+  const {
+    images: sessionImages,
+    imagesByKey: sessionImagesByKey,
+    isLoading: sessionImagesLoading,
+    uploadImages: uploadSessionImages,
+    removeImage: removeSessionImage,
+    clearImages: clearSessionImages,
+  } = useSessionImages(selectedLesson?.id ?? null);
+
+  const referencedImages = useMemo(
+    () => (selectedLesson ? extractReferencedImagesFromSections(selectedLesson.sections) : []),
+    [selectedLesson]
+  );
+
+  const referencedKeysSet = useMemo(
+    () => new Set(referencedImages.map((ref) => ref.normalizedKey)),
+    [referencedImages]
+  );
+
+  const missingReferencedImages = useMemo(
+    () => referencedImages.filter((ref) => !sessionImagesByKey.has(ref.normalizedKey)),
+    [referencedImages, sessionImagesByKey]
+  );
+
+  const totalImagesSize = useMemo(
+    () => sessionImages.reduce((sum, img) => sum + img.size, 0),
+    [sessionImages]
+  );
 
   const selectedCourse = useMemo(
     () => (selectedCourseId ? courses.find((c) => c.id === selectedCourseId) ?? null : null),
@@ -581,6 +637,79 @@ export const ResourceManagerWorkspace: React.FC<ResourceManagerWorkspaceProps> =
     showNotice('success', `${kindNames[kind]} از جلسه «${selectedLesson.title}» حذف شد.`);
   };
 
+  const handleSessionImagesUpload = async (
+    fileList: FileList | File[] | null,
+    expectedFilename?: string
+  ) => {
+    if (!selectedLesson || !fileList || fileList.length === 0) return;
+    const files = Array.isArray(fileList) ? fileList : Array.from(fileList);
+    setUploadingImages(true);
+    setImageFeedback(null);
+    try {
+      const result = await uploadSessionImages(files, expectedFilename);
+      if (result.saved.length > 0 && result.skippedNames.length === 0) {
+        const msg =
+          result.saved.length === 1
+            ? `تصویر «${result.saved[0].filename}» برای جلسه «${selectedLesson.title}» در IndexedDB ذخیره شد.`
+            : `${result.saved.length} تصویر با موفقیت برای جلسه «${selectedLesson.title}» در IndexedDB ذخیره شد.`;
+        showNotice('success', msg);
+        setImageFeedback({ type: 'success', text: msg });
+      } else if (result.saved.length > 0 && result.skippedNames.length > 0) {
+        const msg = `${result.saved.length} تصویر ذخیره شد؛ فایل‌های غیرتصویری (${result.skippedNames.join('، ')}) نادیده گرفته شدند. فرمت‌های مجاز: .png، .jpg، .jpeg، .webp، .gif، .svg`;
+        showNotice('error', msg);
+        setImageFeedback({ type: 'error', text: msg });
+      } else {
+        const rejectedList =
+          result.skippedNames.length > 0 ? ` (${result.skippedNames.join('، ')})` : '';
+        const msg = `فرمت فایل انتخاب‌شده${rejectedList} پشتیبانی نمی‌شود. فقط تصاویر با پسوند .png، .jpg، .jpeg، .webp، .gif یا .svg مجاز هستند.`;
+        showNotice('error', msg);
+        setImageFeedback({ type: 'error', text: msg });
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'خطا در ذخیره‌سازی تصاویر در IndexedDB.';
+      showNotice('error', msg);
+      setImageFeedback({ type: 'error', text: msg });
+    } finally {
+      setUploadingImages(false);
+      setPendingTargetImageName(null);
+    }
+  };
+
+  const handleDeleteSingleSessionImage = async (img: SessionImageView) => {
+    setDeletingImageKey(img.normalizedName);
+    try {
+      await removeSessionImage(img.normalizedName);
+      if (imagePreviewModal?.normalizedName === img.normalizedName) {
+        setImagePreviewModal(null);
+      }
+      const msg = `تصویر «${img.filename}» از این جلسه حذف شد.`;
+      showNotice('success', msg);
+      setImageFeedback({ type: 'success', text: msg });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'خطا در حذف تصویر از IndexedDB.';
+      showNotice('error', msg);
+      setImageFeedback({ type: 'error', text: msg });
+    } finally {
+      setDeletingImageKey(null);
+    }
+  };
+
+  const handleConfirmClearSessionImages = async () => {
+    if (!selectedLesson) return;
+    try {
+      await clearSessionImages();
+      setConfirmClearImages(false);
+      setImagePreviewModal(null);
+      const msg = `تمام تصاویر جلسه «${selectedLesson.title}» حذف شد.`;
+      showNotice('success', msg);
+      setImageFeedback({ type: 'success', text: msg });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'خطا در پاک‌سازی تصاویر جلسه.';
+      showNotice('error', msg);
+      setImageFeedback({ type: 'error', text: msg });
+    }
+  };
+
   const selectedCustomCards = selectedLesson ? customCardsByLesson[selectedLesson.id] ?? [] : [];
   const totalLessonFlashcards = selectedLesson
     ? selectedLesson.flashcards.length + selectedCustomCards.length
@@ -780,6 +909,48 @@ export const ResourceManagerWorkspace: React.FC<ResourceManagerWorkspaceProps> =
               >
                 تایید و حذف جلسه
               </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Session Image Preview Modal */}
+      {imagePreviewModal && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label={imagePreviewModal.filename}
+          className="fixed inset-0 z-50 flex items-center justify-center p-4"
+        >
+          <div
+            className="fixed inset-0 bg-[#0F172A]/80 backdrop-blur-sm"
+            onClick={() => setImagePreviewModal(null)}
+          />
+          <div className="relative z-10 flex max-h-[90vh] max-w-[92vw] flex-col overflow-hidden rounded-2xl border border-[#334155] bg-white shadow-2xl dark:bg-[#161D24]">
+            <div className="flex items-center justify-between gap-4 border-b border-[#E2E8F0] px-4 py-3 dark:border-[#27323E]">
+              <div className="min-w-0">
+                <p className="ltr-inline truncate font-mono text-xs font-semibold text-[#0F172A] dark:text-[#F8FAFC]">
+                  {imagePreviewModal.filename}
+                </p>
+                <p className="mt-0.5 font-mono text-[11px] text-[#64748B] tabular-nums dark:text-[#94A3B8]">
+                  {imagePreviewModal.mimeType} · {formatBytesCompact(imagePreviewModal.size)}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setImagePreviewModal(null)}
+                aria-label="بستن پیش‌نمایش تصویر"
+                className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-[#CBD5E1] text-[#475569] transition-colors hover:bg-[#F8FAFC] dark:border-[#364554] dark:text-[#CBD5E1] dark:hover:bg-[#1C252E]"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <div className="flex items-center justify-center overflow-auto bg-[#F8FAFC] p-4 dark:bg-[#0F1419]">
+              <img
+                src={imagePreviewModal.objectUrl}
+                alt={imagePreviewModal.filename}
+                className="max-h-[75vh] max-w-full rounded-lg object-contain"
+              />
             </div>
           </div>
         </div>
@@ -1977,6 +2148,291 @@ export const ResourceManagerWorkspace: React.FC<ResourceManagerWorkspaceProps> =
                 </div>
               );
             })}
+          </div>
+
+          {/* Session Images Manager (IndexedDB-backed, matched automatically inside .md notes) */}
+          <div className="mt-6 border-t border-[#E2E8F0] pt-6 dark:border-[#27323E]">
+            <input
+              ref={sessionImageInputRef}
+              type="file"
+              accept="image/*,.png,.jpg,.jpeg,.webp,.gif,.svg"
+              multiple
+              className="hidden"
+              onChange={(e) => {
+                const files = e.target.files ? Array.from(e.target.files) : [];
+                e.currentTarget.value = '';
+                void handleSessionImagesUpload(files);
+              }}
+            />
+            <input
+              ref={targetedImageInputRef}
+              type="file"
+              accept="image/*,.png,.jpg,.jpeg,.webp,.gif,.svg"
+              className="hidden"
+              onChange={(e) => {
+                const files = e.target.files ? Array.from(e.target.files) : [];
+                const targetName = pendingTargetImageName ?? undefined;
+                e.currentTarget.value = '';
+                void handleSessionImagesUpload(files, targetName);
+              }}
+            />
+
+            <div className="flex flex-col justify-between gap-3 sm:flex-row sm:items-center">
+              <div className="flex items-start gap-3">
+                <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-[#E2E8F0] bg-white text-[#0D9488] dark:border-[#27323E] dark:bg-[#1C252E] dark:text-[#2DD4BF]">
+                  <ImageIcon className="h-4.5 w-4.5" />
+                </div>
+                <div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <h3 className="text-sm font-bold text-[#0F172A] dark:text-[#F8FAFC]">
+                      تصاویر و نمودارهای جلسه
+                    </h3>
+                    <span className="rounded bg-[#F0FDFA] px-1.5 py-0.5 font-mono text-[10px] font-semibold text-[#0F766E] tabular-nums dark:bg-[#0F2928] dark:text-[#2DD4BF]">
+                      {sessionImages.length} تصویر
+                      {sessionImages.length > 0 ? ` · ${formatBytesCompact(totalImagesSize)}` : ''}
+                    </span>
+                  </div>
+                  <p className="mt-0.5 text-[11px] leading-5 text-[#64748B] dark:text-[#94A3B8]">
+                    ارجاعات{' '}
+                    <code className="ltr-inline rounded bg-white px-1 py-0.5 font-mono text-[10px] text-[#0F172A] dark:bg-[#1C252E] dark:text-[#E2E8F0]">
+                      ![alt](file.png)
+                    </code>{' '}
+                    و{' '}
+                    <code className="ltr-inline rounded bg-white px-1 py-0.5 font-mono text-[10px] text-[#0F172A] dark:bg-[#1C252E] dark:text-[#E2E8F0]">
+                      ![[file.png]]
+                    </code>{' '}
+                    در جزوه به‌صورت خودکار با نام فایل‌های این بخش (در IndexedDB) تطبیق داده می‌شوند.
+                  </p>
+                </div>
+              </div>
+
+              <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+                {sessionImages.length > 0 && !confirmClearImages && (
+                  <button
+                    type="button"
+                    onClick={() => setConfirmClearImages(true)}
+                    className="flex items-center gap-1 rounded-lg border border-[#CBD5E1] bg-white px-2.5 py-1.5 text-xs font-medium text-[#64748B] transition-colors hover:border-[#FCA5A5] hover:text-[#DC2626] dark:border-[#364554] dark:bg-[#1C252E] dark:text-[#94A3B8] dark:hover:border-[#B91C1C] dark:hover:text-[#F87171]"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                    <span>حذف همه</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  disabled={uploadingImages}
+                  onClick={() => sessionImageInputRef.current?.click()}
+                  className="flex items-center gap-1.5 rounded-lg bg-[#0D9488] px-3.5 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-[#0F766E] disabled:opacity-60"
+                >
+                  <Upload className="h-3.5 w-3.5" />
+                  <span>{uploadingImages ? 'در حال ذخیره...' : 'افزودن تصویر (چندتایی)'}</span>
+                </button>
+              </div>
+            </div>
+
+            {imageFeedback && (
+              <div
+                role={imageFeedback.type === 'error' ? 'alert' : 'status'}
+                className={`mt-3 flex items-center justify-between gap-2 rounded-xl border px-3.5 py-2.5 text-xs ${
+                  imageFeedback.type === 'success'
+                    ? 'border-[#6EE7B7] bg-[#ECFDF5] text-[#065F46] dark:border-[#047857]/70 dark:bg-[#064E3B]/30 dark:text-[#A7F3D0]'
+                    : 'border-[#FCA5A5] bg-[#FEF2F2] text-[#B91C1C] dark:border-[#B91C1C]/60 dark:bg-[#7F1D1D]/30 dark:text-[#FCA5A5]'
+                }`}
+              >
+                <div className="flex items-center gap-2">
+                  {imageFeedback.type === 'success' ? (
+                    <CheckCircle2 className="h-4 w-4 shrink-0" />
+                  ) : (
+                    <AlertCircle className="h-4 w-4 shrink-0" />
+                  )}
+                  <span>{imageFeedback.text}</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setImageFeedback(null)}
+                  aria-label="بستن پیام تصاویر"
+                  className="rounded p-0.5 opacity-70 hover:opacity-100"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            )}
+
+            {confirmClearImages && (
+              <div className="mt-3 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#FCA5A5] bg-[#FEF2F2] px-3.5 py-2.5 text-xs text-[#991B1B] dark:border-[#B91C1C]/60 dark:bg-[#7F1D1D]/25 dark:text-[#FCA5A5]">
+                <span>
+                  آیا از حذف تمام {sessionImages.length} تصویر ذخیره‌شده در جلسه «{selectedLesson.title}» مطمئن هستید؟
+                </span>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => setConfirmClearImages(false)}
+                    className="rounded-lg bg-white px-3 py-1 text-xs font-medium text-[#334155] hover:bg-[#F8FAFC] dark:bg-[#1C252E] dark:text-[#CBD5E1]"
+                  >
+                    انصراف
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void handleConfirmClearSessionImages()}
+                    className="rounded-lg bg-[#DC2626] px-3 py-1 text-xs font-semibold text-white hover:bg-[#B91C1C]"
+                  >
+                    حذف تمام تصاویر
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {/* Missing Referenced Images Helper */}
+            {missingReferencedImages.length > 0 && (
+              <div className="mt-3.5 rounded-xl border border-[#F59E0B]/45 bg-[#FFFBEB]/85 p-3.5 dark:border-[#D97706]/45 dark:bg-[#78350F]/20">
+                <div className="flex items-start gap-2 text-xs text-[#92400E] dark:text-[#FCD34D]">
+                  <ImageOff className="mt-0.5 h-4 w-4 shrink-0" />
+                  <div className="min-w-0 flex-1">
+                    <p className="font-semibold">
+                      {missingReferencedImages.length} تصویر ارجاع‌شده در جزوه Markdown هنوز بارگذاری نشده است:
+                    </p>
+                    <p className="mt-0.5 text-[11px] opacity-90">
+                      می‌توانید تصویر مورد نظر را با نام اصلی بارگذاری کنید یا روی هر برچسب کلیک کرده و تصویر جایگزین را انتخاب نمایید.
+                    </p>
+                    <div className="mt-2 flex flex-wrap gap-1.5">
+                      {missingReferencedImages.map((ref) => (
+                        <button
+                          key={ref.normalizedKey}
+                          type="button"
+                          onClick={() => {
+                            setPendingTargetImageName(ref.displayName);
+                            targetedImageInputRef.current?.click();
+                          }}
+                          title={`بارگذاری تصویر برای ${ref.displayName}`}
+                          className="inline-flex items-center gap-1.5 rounded-lg border border-[#F59E0B]/50 bg-white px-2.5 py-1 text-[11px] font-medium text-[#92400E] transition-colors hover:border-[#0D9488] hover:text-[#0F766E] dark:border-[#D97706]/50 dark:bg-[#1C252E] dark:text-[#FDE68A] dark:hover:border-[#2DD4BF] dark:hover:text-[#2DD4BF]"
+                        >
+                          <Upload className="h-3 w-3 shrink-0" />
+                          <span className="ltr-inline font-mono">{ref.displayName}</span>
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {/* Multi-Image Dropzone */}
+            <div
+              onDragOver={(e) => {
+                e.preventDefault();
+                setDraggingImages(true);
+              }}
+              onDragLeave={() => setDraggingImages(false)}
+              onDrop={(e) => {
+                e.preventDefault();
+                setDraggingImages(false);
+                if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
+                  void handleSessionImagesUpload(e.dataTransfer.files);
+                }
+              }}
+              className={`mt-3.5 rounded-xl border border-dashed px-4 py-4 text-center transition-colors ${
+                draggingImages
+                  ? 'border-[#0D9488] bg-[#F0FDFA]/80 dark:border-[#2DD4BF] dark:bg-[#0F2928]/50'
+                  : 'border-[#CBD5E1] bg-white/70 dark:border-[#364554] dark:bg-[#1C252E]/55'
+              }`}
+            >
+              <p className="text-xs font-medium text-[#334155] dark:text-[#CBD5E1]">
+                یک یا چند فایل تصویر (PNG، JPG، WebP، GIF، SVG) را اینجا رها کنید یا{' '}
+                <button
+                  type="button"
+                  onClick={() => sessionImageInputRef.current?.click()}
+                  className="font-semibold text-[#0D9488] underline-offset-4 hover:underline dark:text-[#2DD4BF]"
+                >
+                  از سیستم انتخاب نمایید
+                </button>
+              </p>
+              <p className="mt-1 text-[11px] text-[#64748B] dark:text-[#94A3B8]">
+                پیشوند مسیرهایی مانند <span className="ltr-inline font-mono">./images/</span> یا{' '}
+                <span className="ltr-inline font-mono">assets/</span> و بزرگی و کوچکی حروف به‌صورت خودکار نادیده گرفته می‌شود.
+              </p>
+            </div>
+
+            {/* Uploaded Session Images Grid */}
+            {sessionImagesLoading ? (
+              <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-3">
+                {[0, 1, 2].map((idx) => (
+                  <div
+                    key={idx}
+                    className="h-24 animate-pulse rounded-xl border border-[#E2E8F0] bg-white/60 dark:border-[#27323E] dark:bg-[#1C252E]/60"
+                  />
+                ))}
+              </div>
+            ) : sessionImages.length > 0 ? (
+              <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-3">
+                {sessionImages.map((img) => {
+                  const isMatchedInNote = referencedKeysSet.has(img.normalizedName);
+                  const isDeletingThis = deletingImageKey === img.normalizedName;
+                  const shortType = img.mimeType.split('/')[1]?.toUpperCase() || 'IMG';
+
+                  return (
+                    <div
+                      key={img.id}
+                      className="group flex items-center gap-3 rounded-xl border border-[#E2E8F0] bg-white p-2.5 transition-colors hover:border-[#0D9488]/45 dark:border-[#27323E] dark:bg-[#1C252E] dark:hover:border-[#14B8A6]/45"
+                    >
+                      <button
+                        type="button"
+                        onClick={() => setImagePreviewModal(img)}
+                        title="بزرگ‌نمایی تصویر"
+                        className="relative h-16 w-16 shrink-0 overflow-hidden rounded-lg border border-[#E2E8F0] bg-[#FAF9F6] dark:border-[#364554] dark:bg-[#161D24]"
+                      >
+                        <img
+                          src={img.objectUrl}
+                          alt={img.filename}
+                          className="h-full w-full object-cover transition-transform duration-200 group-hover:scale-105"
+                        />
+                        <span className="absolute bottom-1 left-1 flex h-5 w-5 items-center justify-center rounded bg-[#0F172A]/70 text-white opacity-0 transition-opacity group-hover:opacity-100">
+                          <Maximize2 className="h-3 w-3" />
+                        </span>
+                      </button>
+
+                      <div className="min-w-0 flex-1">
+                        <p
+                          title={img.filename}
+                          className="ltr-inline truncate text-right font-mono text-xs font-semibold text-[#0F172A] dark:text-[#F8FAFC]"
+                        >
+                          {img.filename}
+                        </p>
+                        <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[10px] text-[#64748B] tabular-nums dark:text-[#94A3B8]">
+                          <span className="font-mono">{shortType}</span>
+                          <span aria-hidden="true">·</span>
+                          <span className="font-mono">{formatBytesCompact(img.size)}</span>
+                        </div>
+                        <div className="mt-1.5">
+                          <span
+                            className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] font-medium ${
+                              isMatchedInNote
+                                ? 'bg-[#ECFDF5] text-[#047857] dark:bg-[#064E3B]/35 dark:text-[#6EE7B7]'
+                                : 'bg-[#F1F5F9] text-[#475569] dark:bg-[#27323E] dark:text-[#94A3B8]'
+                            }`}
+                          >
+                            {isMatchedInNote ? 'متصل در متن جزوه' : 'ذخیره‌شده در جلسه'}
+                          </span>
+                        </div>
+                      </div>
+
+                      <button
+                        type="button"
+                        disabled={isDeletingThis}
+                        onClick={() => void handleDeleteSingleSessionImage(img)}
+                        title={`حذف تصویر ${img.filename}`}
+                        aria-label={`حذف تصویر ${img.filename}`}
+                        className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-[#64748B] transition-colors hover:bg-[#FEF2F2] hover:text-[#DC2626] disabled:opacity-50 dark:text-[#94A3B8] dark:hover:bg-[#7F1D1D]/30 dark:hover:text-[#F87171]"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+            ) : (
+              <p className="mt-3 text-center text-[11px] text-[#64748B] dark:text-[#94A3B8]">
+                هنوز هیچ تصویری برای این جلسه بارگذاری نشده است.
+              </p>
+            )}
           </div>
           </>
           )}

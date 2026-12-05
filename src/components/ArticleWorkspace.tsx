@@ -29,6 +29,8 @@ import {
   Play,
   Pause,
   Gauge,
+  FileDown,
+  FileText,
 } from 'lucide-react';
 import {
   ArticleCallout,
@@ -43,14 +45,17 @@ import {
 } from '../types/study';
 import {
   extractMarkdownSubheadings,
+  formatSectionHeading,
   FormulaDisplay,
   HighlightContext,
   MarkdownContent,
   normalizeFormulaKey,
   RichMathText,
   SectionScopeContext,
+  SessionImageContext,
   stripInlineMarkdown,
 } from '../utils/latexText';
+import { useSessionImages } from '../utils/imageStore';
 import {
   formatStudyDurationPersian,
   LiveReadingSnapshot,
@@ -109,6 +114,9 @@ interface ArticleWorkspaceProps {
   onAddPassageComment?: (payload: { sectionId?: string; quote: string; comment: string }) => void;
   onUpdatePassageComment?: (commentId: string, comment: string) => void;
   onDeletePassageComment?: (commentId: string) => void;
+  onExportPdf?: () => void;
+  onExportDocx?: () => void;
+  exportingKind?: 'pdf' | 'docx' | null;
 }
 
 const CALLOUT_STYLES: Record<
@@ -324,9 +332,11 @@ function extractSelectionHighlight(
       // Build clean human-readable snippet preserving formula order
       const snippetWrapper = document.createElement('div');
       snippetWrapper.appendChild(fragment.cloneNode(true));
-      snippetWrapper.querySelectorAll('pre, code, button, .katex-mathml').forEach((el) => {
-        el.remove();
-      });
+      snippetWrapper
+        .querySelectorAll('pre, code, button, .katex-mathml, [data-study-media="true"]')
+        .forEach((el) => {
+          el.remove();
+        });
       snippetWrapper.querySelectorAll<HTMLElement>('[data-formula-atomic="true"]').forEach((el) => {
         const raw = el.getAttribute('data-formula-raw') ?? '';
         el.replaceWith(document.createTextNode(` ${formatFormulaForSnippet(raw)} `));
@@ -340,7 +350,9 @@ function extractSelectionHighlight(
       const textWrapper = document.createElement('div');
       textWrapper.appendChild(fragment);
       textWrapper
-        .querySelectorAll('[data-formula-atomic="true"], .katex, .katex-mathml, pre, code, button')
+        .querySelectorAll(
+          '[data-formula-atomic="true"], [data-study-media="true"], .katex, .katex-mathml, pre, code, button'
+        )
         .forEach((el) => {
           el.replaceWith(document.createTextNode('\n'));
         });
@@ -461,6 +473,9 @@ export const ArticleWorkspace: React.FC<ArticleWorkspaceProps> = ({
   onAddPassageComment,
   onUpdatePassageComment,
   onDeletePassageComment,
+  onExportPdf,
+  onExportDocx,
+  exportingKind = null,
 }) => {
   const [activeTocId, setActiveTocId] = useState<string>(activeLesson.sections[0]?.id ?? '');
   const [readingProgress, setReadingProgress] = useState<number>(0);
@@ -968,12 +983,12 @@ export const ArticleWorkspace: React.FC<ArticleWorkspaceProps> = ({
       return;
     }
 
-    // Ignore selections purely inside inputs/textareas/code/buttons (allow KaTeX formulas, strong, em, lists)
+    // Ignore selections purely inside inputs/textareas/code/buttons/media (allow KaTeX formulas, strong, em, lists)
     const startEl = getElementFromNode(range.startContainer);
     const endEl = getElementFromNode(range.endContainer);
     if (
-      startEl?.closest('pre, button, input, textarea, form') &&
-      endEl?.closest('pre, button, input, textarea, form')
+      startEl?.closest('pre, button, input, textarea, form, [data-study-media="true"]') &&
+      endEl?.closest('pre, button, input, textarea, form, [data-study-media="true"]')
     ) {
       return;
     }
@@ -1087,6 +1102,24 @@ export const ArticleWorkspace: React.FC<ArticleWorkspaceProps> = ({
       onClickHighlight: handleClickExistingHighlight,
     }),
     [lessonHighlights, handleClickExistingHighlight]
+  );
+
+  const {
+    images: sessionImages,
+    imagesByKey: sessionImagesByKey,
+    isLoading: sessionImagesLoading,
+    uploadImages: uploadSessionImages,
+  } = useSessionImages(activeLesson.id);
+
+  const sessionImageCtxValue = useMemo(
+    () => ({
+      imagesByKey: sessionImagesByKey,
+      isLoading: sessionImagesLoading,
+      onUploadMissingImage: async (files: FileList | File[], expectedFilename?: string) => {
+        await uploadSessionImages(files, expectedFilename);
+      },
+    }),
+    [sessionImagesByKey, sessionImagesLoading, uploadSessionImages]
   );
 
   const handleCopy = async (id: string, text: string) => {
@@ -1953,6 +1986,42 @@ export const ArticleWorkspace: React.FC<ArticleWorkspaceProps> = ({
                 </button>
               )}
 
+              {(onExportPdf || onExportDocx) && (
+                <div className="flex items-center gap-1 rounded-lg border border-[#E2E8F0] bg-white p-0.5 dark:border-[#27323E] dark:bg-[#1C252E]">
+                  {onExportPdf && (
+                    <HoverTooltip label="چاپ یا ذخیره PDF جزوه" placement="bottom" align="center">
+                      <button
+                        type="button"
+                        disabled={exportingKind !== null}
+                        onClick={onExportPdf}
+                        aria-label="خروجی PDF جزوه"
+                        className="flex h-7 items-center gap-1 rounded-md px-2 text-xs font-medium text-[#334155] transition-colors hover:bg-[#F0FDFA] hover:text-[#0F766E] disabled:opacity-50 dark:text-[#CBD5E1] dark:hover:bg-[#0F2928] dark:hover:text-[#2DD4BF]"
+                      >
+                        <FileDown className="h-3.5 w-3.5 shrink-0" />
+                        <span className="hidden sm:inline">PDF</span>
+                      </button>
+                    </HoverTooltip>
+                  )}
+                  {onExportPdf && onExportDocx && (
+                    <span className="h-4 w-px bg-[#E2E8F0] dark:bg-[#27323E]" aria-hidden="true" />
+                  )}
+                  {onExportDocx && (
+                    <HoverTooltip label="دانلود جزوه با فرمت Word (.docx)" placement="bottom" align="center">
+                      <button
+                        type="button"
+                        disabled={exportingKind !== null}
+                        onClick={onExportDocx}
+                        aria-label="خروجی Word جزوه"
+                        className="flex h-7 items-center gap-1 rounded-md px-2 text-xs font-medium text-[#334155] transition-colors hover:bg-[#F0FDFA] hover:text-[#0F766E] disabled:opacity-50 dark:text-[#CBD5E1] dark:hover:bg-[#0F2928] dark:hover:text-[#2DD4BF]"
+                      >
+                        <FileText className="h-3.5 w-3.5 shrink-0" />
+                        <span className="hidden sm:inline">Word</span>
+                      </button>
+                    </HoverTooltip>
+                  )}
+                </div>
+              )}
+
               <HoverTooltip
                 label={isFocusMode ? 'خروج از حالت تمرکز' : 'حالت تمرکز'}
                 placement="bottom"
@@ -1999,13 +2068,14 @@ export const ArticleWorkspace: React.FC<ArticleWorkspaceProps> = ({
             </div>
           </div>
 
-          {/* Highlight-enabled Reading Body */}
-          <HighlightContext.Provider value={highlightCtxValue}>
-            <div
-              ref={readingBodyRef}
-              onMouseUp={handleReadingSelection}
-              onTouchEnd={handleReadingSelection}
-            >
+          {/* Highlight & Session Media Enabled Reading Body */}
+          <SessionImageContext.Provider value={sessionImageCtxValue}>
+            <HighlightContext.Provider value={highlightCtxValue}>
+              <div
+                ref={readingBodyRef}
+                onMouseUp={handleReadingSelection}
+                onTouchEnd={handleReadingSelection}
+              >
               {/* Document Header */}
               <SectionScopeContext.Provider value="__header__">
                 <header
@@ -2082,17 +2152,23 @@ export const ArticleWorkspace: React.FC<ArticleWorkspaceProps> = ({
                   const isBookmarked = bookmarkedSections.includes(sectionKey);
                   const isEditingThis = editingSectionId === section.id;
                   const isConfirmingDelete = confirmDeleteSectionId === section.id;
+                  const { displayNumber, cleanTitle } = formatSectionHeading(
+                    section.number,
+                    section.title
+                  );
 
                   return (
                     <SectionScopeContext.Provider key={section.id} value={section.id}>
                       <section id={section.id} data-section-id={section.id} className="scroll-mt-28 space-y-5">
                       <div className="flex items-start justify-between gap-4 border-b border-[#E2E8F0]/70 pb-3 dark:border-[#27323E]">
                         <h2 className="flex items-baseline gap-2.5 text-xl font-semibold leading-9 text-[#0F172A] dark:text-[#F8FAFC] sm:text-[1.4rem]">
-                          <span className="font-mono text-sm font-semibold text-[#0D9488] tabular-nums dark:text-[#2DD4BF]">
-                            {section.number}
-                          </span>
+                          {displayNumber && (
+                            <span className="font-mono text-sm font-semibold text-[#0D9488] tabular-nums dark:text-[#2DD4BF]">
+                              {displayNumber}
+                            </span>
+                          )}
                           <span>
-                            <RichMathText text={section.title} />
+                            <RichMathText text={cleanTitle} />
                           </span>
                         </h2>
                         <div className="mt-1 flex shrink-0 items-center gap-1 no-print">
@@ -2488,7 +2564,8 @@ export const ArticleWorkspace: React.FC<ArticleWorkspaceProps> = ({
                 )}
               </div>
             </div>
-          </HighlightContext.Provider>
+            </HighlightContext.Provider>
+          </SessionImageContext.Provider>
 
           {/* Study Transition Strip */}
           <div className="mt-12 border-t border-[#E2E8F0] pt-7 dark:border-[#27323E] no-print">
@@ -2603,7 +2680,14 @@ export const ArticleWorkspace: React.FC<ArticleWorkspaceProps> = ({
                         }`}
                       >
                         <span className="truncate">
-                          {section.number} {stripInlineMarkdown(section.title)}
+                          {(() => {
+                            const { displayNumber, cleanTitle } = formatSectionHeading(
+                              section.number,
+                              section.title
+                            );
+                            const plainTitle = stripInlineMarkdown(cleanTitle);
+                            return displayNumber ? `${displayNumber} ${plainTitle}` : plainTitle;
+                          })()}
                         </span>
                         {isBookmarked && (
                           <Bookmark className="h-3 w-3 shrink-0 fill-[#D97706] text-[#D97706]" />
@@ -2675,6 +2759,12 @@ export const ArticleWorkspace: React.FC<ArticleWorkspaceProps> = ({
                   <dt className="text-[#64748B] dark:text-[#94A3B8]">هایلایت‌های فصل</dt>
                   <dd className="font-mono font-medium text-[#D97706] tabular-nums dark:text-[#FBBF24]">
                     {lessonHighlights.length}
+                  </dd>
+                </div>
+                <div className="flex items-center justify-between gap-2">
+                  <dt className="text-[#64748B] dark:text-[#94A3B8]">تصاویر جلسه</dt>
+                  <dd className="font-mono font-medium text-[#1E293B] tabular-nums dark:text-[#E2E8F0]">
+                    {sessionImages.length}
                   </dd>
                 </div>
                 <div className="flex items-center justify-between gap-2 border-t border-[#E2E8F0]/70 pt-2.5 dark:border-[#27323E]">

@@ -5,6 +5,7 @@ import {
   CheckCircle2,
   CheckSquare,
   FileUp,
+  Image as ImageIcon,
   Network,
   Plus,
   RefreshCw,
@@ -24,6 +25,7 @@ import {
   parseMindmapJson,
   parseQuizJson,
 } from '../utils/importers';
+import { formatBytesCompact, isSupportedImageFile, normalizeImageFilename } from '../utils/imageRefs';
 
 export interface LessonImportPayload {
   mode: 'update' | 'create';
@@ -36,6 +38,7 @@ export interface LessonImportPayload {
   flashcards?: Flashcard[];
   quiz?: ParsedQuizImport;
   mindmap?: ParsedMindmapImport;
+  images?: File[];
 }
 
 interface ImportModalProps {
@@ -87,12 +90,15 @@ export const ImportModal: React.FC<ImportModalProps> = ({
   const [csvSlot, setCsvSlot] = useState<SlotState<Flashcard[]>>(EMPTY_SLOT);
   const [quizSlot, setQuizSlot] = useState<SlotState<ParsedQuizImport>>(EMPTY_SLOT);
   const [mmSlot, setMmSlot] = useState<SlotState<ParsedMindmapImport>>(EMPTY_SLOT);
+  const [imageFiles, setImageFiles] = useState<File[]>([]);
+  const [imageError, setImageError] = useState<string | null>(null);
 
   const mdInputRef = useRef<HTMLInputElement>(null);
   const csvInputRef = useRef<HTMLInputElement>(null);
   const quizInputRef = useRef<HTMLInputElement>(null);
   const mmInputRef = useRef<HTMLInputElement>(null);
   const multiInputRef = useRef<HTMLInputElement>(null);
+  const imagesInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     if (!open) return;
@@ -102,10 +108,12 @@ export const ImportModal: React.FC<ImportModalProps> = ({
     setCourse('');
     setCode('');
     setGlobalError(null);
+    setImageError(null);
     setMdSlot(EMPTY_SLOT());
     setCsvSlot(EMPTY_SLOT());
     setQuizSlot(EMPTY_SLOT());
     setMmSlot(EMPTY_SLOT());
+    setImageFiles([]);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, activeLesson?.id]);
 
@@ -124,8 +132,44 @@ export const ImportModal: React.FC<ImportModalProps> = ({
   const targetChapterNum =
     effectiveMode === 'create' ? nextChapterNumber : activeLesson!.chapterNumber;
 
+  const queueSessionImages = (files: File[]) => {
+    const valid: File[] = [];
+    const rejected: string[] = [];
+    for (const file of files) {
+      if (isSupportedImageFile(file)) {
+        valid.push(file);
+      } else {
+        rejected.push(file.name);
+      }
+    }
+    if (valid.length > 0) {
+      setImageFiles((prev) => {
+        const map = new Map<string, File>();
+        for (const f of prev) {
+          map.set(normalizeImageFilename(f.name) || f.name, f);
+        }
+        for (const f of valid) {
+          map.set(normalizeImageFilename(f.name) || f.name, f);
+        }
+        return Array.from(map.values());
+      });
+    }
+    if (rejected.length > 0) {
+      setImageError(
+        `فایل‌های غیرتصویری (${rejected.join('، ')}) پشتیبانی نمی‌شوند. فرمت‌های مجاز تصویر: .png، .jpg، .jpeg، .webp، .gif`
+      );
+    } else {
+      setImageError(null);
+    }
+  };
+
   const processFileForSlot = async (file: File, forcedSlot?: SlotKey) => {
     setGlobalError(null);
+    if (!forcedSlot && isSupportedImageFile(file)) {
+      queueSessionImages([file]);
+      return;
+    }
+
     const ext = file.name.split('.').pop()?.toLowerCase() ?? '';
     const text = await file.text();
 
@@ -146,7 +190,9 @@ export const ImportModal: React.FC<ImportModalProps> = ({
           return;
         }
       } else {
-        setGlobalError(`پسوند فایل «${file.name}» پشتیبانی نمی‌شود. فرمت‌های مجاز: .md، .csv، .json`);
+        setGlobalError(
+          `پسوند فایل «${file.name}» پشتیبانی نمی‌شود. فرمت‌های مجاز: .md، .csv، .json و تصاویر (.png، .jpg، .jpeg، .webp، .gif)`
+        );
         return;
       }
     }
@@ -249,7 +295,9 @@ export const ImportModal: React.FC<ImportModalProps> = ({
   const isCreatingNewCourse =
     courses.length === 0 || selectedCourseId === '__new__' || !selectedCourseId;
 
-  const hasAnyValidImport = Boolean(mdSlot.data || csvSlot.data || quizSlot.data || mmSlot.data);
+  const hasAnyValidImport = Boolean(
+    mdSlot.data || csvSlot.data || quizSlot.data || mmSlot.data || imageFiles.length > 0
+  );
   const canSubmit =
     effectiveMode === 'update'
       ? hasAnyValidImport
@@ -292,6 +340,7 @@ export const ImportModal: React.FC<ImportModalProps> = ({
       flashcards: csvSlot.data ?? undefined,
       quiz: quizSlot.data ?? undefined,
       mindmap: mmSlot.data ?? undefined,
+      images: imageFiles.length > 0 ? imageFiles : undefined,
     });
     onClose();
   };
@@ -550,13 +599,14 @@ export const ImportModal: React.FC<ImportModalProps> = ({
               <p className="mt-1 text-xs text-[#64748B] dark:text-[#94A3B8]">
                 تشخیص خودکار <span className="ltr-inline font-mono">.md</span> ·{' '}
                 <span className="ltr-inline font-mono">.csv</span> ·{' '}
-                <span className="ltr-inline font-mono">.json</span> (آزمون و مایندمپ)
+                <span className="ltr-inline font-mono">.json</span> · و تصاویر جزوه (
+                <span className="ltr-inline font-mono">.png, .jpg, .webp, .gif</span>)
               </p>
               <input
                 ref={multiInputRef}
                 type="file"
                 multiple
-                accept=".md,.markdown,.csv,.json"
+                accept=".md,.markdown,.csv,.json,image/*,.png,.jpg,.jpeg,.webp,.gif,.svg"
                 className="hidden"
                 onChange={(e) => {
                   void handleFileList(e.target.files);
@@ -660,6 +710,84 @@ export const ImportModal: React.FC<ImportModalProps> = ({
                   </div>
                 );
               })}
+            </div>
+
+            {/* Session Images Slot (IndexedDB-backed) */}
+            <div className="rounded-xl border border-[#E2E8F0] bg-white p-3.5 dark:border-[#27323E] dark:bg-[#1C252E]">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <ImageIcon className="h-4 w-4 shrink-0 text-[#0D9488] dark:text-[#2DD4BF]" />
+                  <div>
+                    <span className="text-xs font-semibold text-[#0F172A] dark:text-[#F8FAFC]">
+                      تصاویر و نمودارهای جزوه (.png, .jpg, .webp, .gif)
+                    </span>
+                    <p className="mt-0.5 text-[11px] text-[#64748B] dark:text-[#94A3B8]">
+                      در حافظه IndexedDB جلسه ذخیره و با ارجاعات Markdown تطبیق داده می‌شوند
+                    </p>
+                  </div>
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => imagesInputRef.current?.click()}
+                    className="rounded-lg border border-[#CBD5E1] bg-[#FAF9F6] px-3 py-1.5 text-xs font-medium text-[#334155] transition-colors hover:border-[#0D9488] hover:text-[#0D9488] dark:border-[#364554] dark:bg-[#161D24] dark:text-[#CBD5E1] dark:hover:border-[#2DD4BF]"
+                  >
+                    افزودن تصاویر
+                  </button>
+                  <input
+                    ref={imagesInputRef}
+                    type="file"
+                    multiple
+                    accept="image/*,.png,.jpg,.jpeg,.webp,.gif,.svg"
+                    className="hidden"
+                    onChange={(e) => {
+                      const files = e.target.files ? Array.from(e.target.files) : [];
+                      e.target.value = '';
+                      if (files.length > 0) queueSessionImages(files);
+                    }}
+                  />
+                </div>
+              </div>
+
+              {imageError && (
+                <div className="mt-2.5 flex items-start gap-1.5 rounded-lg border border-[#FCA5A5] bg-[#FEF2F2] px-3 py-2 text-[11px] text-[#B91C1C] dark:border-[#B91C1C]/60 dark:bg-[#7F1D1D]/25 dark:text-[#FCA5A5]">
+                  <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                  <span>{imageError}</span>
+                </div>
+              )}
+
+              {imageFiles.length > 0 && (
+                <div className="mt-2.5 flex flex-wrap gap-1.5">
+                  {imageFiles.map((file) => {
+                    const key = normalizeImageFilename(file.name) || file.name;
+                    return (
+                      <span
+                        key={key}
+                        className="inline-flex items-center gap-1.5 rounded-lg border border-[#6EE7B7] bg-[#ECFDF5]/80 px-2.5 py-1 text-[11px] text-[#065F46] dark:border-[#047857]/70 dark:bg-[#064E3B]/30 dark:text-[#A7F3D0]"
+                      >
+                        <span className="ltr-inline font-mono">{file.name}</span>
+                        <span className="font-mono text-[10px] opacity-75">
+                          ({formatBytesCompact(file.size)})
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setImageFiles((prev) =>
+                              prev.filter(
+                                (item) => (normalizeImageFilename(item.name) || item.name) !== key
+                              )
+                            )
+                          }
+                          aria-label={`حذف تصویر ${file.name}`}
+                          className="rounded p-0.5 hover:bg-black/10 dark:hover:bg-white/10"
+                        >
+                          <X className="h-3 w-3" />
+                        </button>
+                      </span>
+                    );
+                  })}
+                </div>
+              )}
             </div>
           </div>
 

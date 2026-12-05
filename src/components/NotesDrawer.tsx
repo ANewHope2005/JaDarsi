@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
-import { Bookmark, Download, FileDown, Plus, StickyNote, Trash2, X } from 'lucide-react';
+import { Bookmark, Download, FileDown, FileText, Plus, StickyNote, Trash2, X } from 'lucide-react';
 import { Lesson, UserNote } from '../types/study';
+import { formatSectionHeading } from '../utils/latexText';
 
 interface NotesDrawerProps {
   open: boolean;
@@ -12,6 +13,9 @@ interface NotesDrawerProps {
   onAddNote: (lessonId: string, title: string, content: string, sectionId?: string) => void;
   onDeleteNote: (noteId: string) => void;
   onJumpToBookmark: (lessonId: string, sectionId: string) => void;
+  onExportPdf?: () => void;
+  onExportDocx?: () => void;
+  exportingKind?: 'pdf' | 'docx' | null;
 }
 
 export const NotesDrawer: React.FC<NotesDrawerProps> = ({
@@ -24,6 +28,9 @@ export const NotesDrawer: React.FC<NotesDrawerProps> = ({
   onAddNote,
   onDeleteNote,
   onJumpToBookmark,
+  onExportPdf,
+  onExportDocx,
+  exportingKind = null,
 }) => {
   const [activeTab, setActiveTab] = useState<'notes' | 'bookmarks'>('notes');
   const [title, setTitle] = useState('');
@@ -226,7 +233,13 @@ export const NotesDrawer: React.FC<NotesDrawerProps> = ({
                       فصل {lesson.chapterNumber} · {lesson.title}
                     </span>
                     <span className="mt-1 text-sm font-semibold text-[#0F172A] dark:text-[#F8FAFC]">
-                      {section.number} {section.title}
+                      {(() => {
+                        const { displayNumber, cleanTitle } = formatSectionHeading(
+                          section.number,
+                          section.title
+                        );
+                        return displayNumber ? `${displayNumber} ${cleanTitle}` : cleanTitle;
+                      })()}
                     </span>
                   </button>
                 ))
@@ -236,24 +249,37 @@ export const NotesDrawer: React.FC<NotesDrawerProps> = ({
         </div>
 
         {/* Footer Export Actions */}
-        <div className="flex items-center gap-2 border-t border-[#E2E8F0] bg-white p-4 dark:border-[#27323E] dark:bg-[#1C252E]">
-          <button
-            type="button"
-            disabled={!activeLesson}
-            onClick={() => window.print()}
-            className="flex flex-1 items-center justify-center gap-1.5 rounded-lg border border-[#CBD5E1] bg-[#FAF9F6] py-2 text-xs font-semibold text-[#1E293B] transition-colors hover:border-[#0D9488] hover:text-[#0D9488] disabled:opacity-45 dark:border-[#364554] dark:bg-[#161D24] dark:text-[#E2E8F0]"
-          >
-            <FileDown className="h-3.5 w-3.5" />
-            <span>خروجی PDF جزوه</span>
-          </button>
+        <div className="flex flex-wrap items-center gap-2 border-t border-[#E2E8F0] bg-white p-4 dark:border-[#27323E] dark:bg-[#1C252E]">
+          {onExportPdf && (
+            <button
+              type="button"
+              disabled={!activeLesson || exportingKind !== null}
+              onClick={onExportPdf}
+              className="flex flex-1 items-center justify-center gap-1.5 rounded-lg border border-[#CBD5E1] bg-[#FAF9F6] px-2.5 py-2 text-xs font-semibold text-[#1E293B] transition-colors hover:border-[#0D9488] hover:text-[#0D9488] disabled:opacity-45 dark:border-[#364554] dark:bg-[#161D24] dark:text-[#E2E8F0]"
+            >
+              <FileDown className="h-3.5 w-3.5 shrink-0" />
+              <span>خروجی PDF</span>
+            </button>
+          )}
+          {onExportDocx && (
+            <button
+              type="button"
+              disabled={!activeLesson || exportingKind !== null}
+              onClick={onExportDocx}
+              className="flex flex-1 items-center justify-center gap-1.5 rounded-lg border border-[#CBD5E1] bg-[#FAF9F6] px-2.5 py-2 text-xs font-semibold text-[#1E293B] transition-colors hover:border-[#0D9488] hover:text-[#0D9488] disabled:opacity-45 dark:border-[#364554] dark:bg-[#161D24] dark:text-[#E2E8F0]"
+            >
+              <FileText className="h-3.5 w-3.5 shrink-0" />
+              <span>خروجی Word</span>
+            </button>
+          )}
           <button
             type="button"
             onClick={handleExportMarkdown}
             disabled={lessonNotes.length === 0}
-            className="flex flex-1 items-center justify-center gap-1.5 rounded-lg border border-[#CBD5E1] bg-[#FAF9F6] py-2 text-xs font-semibold text-[#1E293B] transition-colors hover:border-[#0D9488] hover:text-[#0D9488] disabled:opacity-45 dark:border-[#364554] dark:bg-[#161D24] dark:text-[#E2E8F0]"
+            className="flex flex-1 items-center justify-center gap-1.5 rounded-lg border border-[#CBD5E1] bg-[#FAF9F6] px-2.5 py-2 text-xs font-semibold text-[#1E293B] transition-colors hover:border-[#0D9488] hover:text-[#0D9488] disabled:opacity-45 dark:border-[#364554] dark:bg-[#161D24] dark:text-[#E2E8F0]"
           >
-            <Download className="h-3.5 w-3.5" />
-            <span>دانلود Markdown</span>
+            <Download className="h-3.5 w-3.5 shrink-0" />
+            <span>یادداشت (.md)</span>
           </button>
         </div>
       </aside>
